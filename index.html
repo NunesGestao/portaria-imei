@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Portaria Galpão - Controle IMEI</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@600;700;800&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace']
+                    }
+                }
+            }
+        };
+    </script>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        html, body {
+            width: 100%;
+            max-width: 100vw;
+            overflow-x: hidden;
+            overscroll-behavior-y: contain;
+            -webkit-tap-highlight-color: transparent;
+        }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-8px); }
+            40%, 80% { transform: translateX(8px); }
+        }
+        .animate-shake { animation: shake 0.42s ease-in-out; }
+        .animate-pop { animation: popIn 0.28s cubic-bezier(0.16, 1, 0.3, 1); }
+        @keyframes popIn {
+            0% { opacity: 0; transform: scale(0.95) translateY(10px); }
+            100% { opacity: 1; transform: scale(1) translateY(0); }
+        }
+        @keyframes laserBoleto {
+            0%, 100% { transform: translateY(-28px); opacity: 0.9; }
+            50% { transform: translateY(28px); opacity: 1; }
+        }
+        .animate-laser-boleto { animation: laserBoleto 1.4s ease-in-out infinite; }
+        .pb-safe-nav { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px)); }
+        .bottom-nav-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen flex flex-col font-sans antialiased pb-safe-nav">
+
+    <!-- Toasts -->
+    <div id="toast-container" class="fixed top-3 left-3 right-3 sm:left-auto sm:right-4 sm:w-96 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+    <!-- Scanner de Código de Barras Ao Vivo (Estilo Leitor de Boleto Bancário) -->
+    <div id="scanner-modal" class="fixed inset-0 w-screen h-screen bg-black z-50 hidden flex-col justify-between overflow-hidden">
+        <div class="relative z-20 bg-gradient-to-b from-black/95 to-transparent px-4 py-3 flex items-center justify-between text-white w-full">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-blue-600 flex items-center justify-center shrink-0 shadow-lg">
+                    <i class="fa-solid fa-barcode text-base"></i>
+                </div>
+                <div class="min-w-0">
+                    <h3 id="scanner-modal-title" class="font-extrabold text-sm leading-tight truncate">Leitor de Código IMEI</h3>
+                    <p id="scanner-status-hint" class="text-[11px] text-emerald-300 font-semibold truncate">Leitura automática ao vivo (como boleto)</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button" id="btn-switch-camera" onclick="switchScannerCamera()" class="hidden w-10 h-10 rounded-xl bg-white/15 text-white flex items-center justify-center text-sm" title="Trocar câmera">
+                    <i class="fa-solid fa-camera-rotate"></i>
+                </button>
+                <button type="button" id="btn-toggle-torch" onclick="toggleScannerTorch()" class="hidden w-10 h-10 rounded-xl bg-white/15 text-amber-300 flex items-center justify-center text-sm" title="Lanterna">
+                    <i class="fa-solid fa-bolt"></i>
+                </button>
+                <button type="button" onclick="closeBarcodeScanner()" class="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center text-base">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+        </div>
+
+        <div class="relative flex-1 w-full overflow-hidden flex items-center justify-center bg-black px-4">
+            <video id="boleto-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+
+            <div id="scanner-reticle" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5">
+                <div class="w-full max-w-sm h-28 border-2 border-emerald-400 rounded-2xl relative shadow-[0_0_0_9999px_rgba(0,0,0,0.65)] flex items-center justify-center overflow-hidden">
+                    <div class="absolute top-0 left-0 w-5 h-5 border-t-4 border-l-4 border-emerald-400 rounded-tl-xl"></div>
+                    <div class="absolute top-0 right-0 w-5 h-5 border-t-4 border-r-4 border-emerald-400 rounded-tr-xl"></div>
+                    <div class="absolute bottom-0 left-0 w-5 h-5 border-b-4 border-l-4 border-emerald-400 rounded-bl-xl"></div>
+                    <div class="absolute bottom-0 right-0 w-5 h-5 border-b-4 border-r-4 border-emerald-400 rounded-br-xl"></div>
+                    <div class="w-[92%] h-0.5 bg-red-500 shadow-[0_0_12px_2px_#ef4444] animate-laser-boleto"></div>
+                </div>
+                <div class="mt-4 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/15 text-white text-[11px] font-extrabold flex items-center gap-2">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                    <span>Alinhe o código de barras na linha vermelha</span>
+                </div>
+            </div>
+
+            <div id="scanner-camera-fallback" class="hidden relative z-30 w-full max-w-xs bg-white border border-slate-200 rounded-3xl p-5 text-center text-slate-900 space-y-3.5 shadow-2xl">
+                <div class="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto text-xl">
+                    <i class="fa-solid fa-video-slash"></i>
+                </div>
+                <h4 class="font-extrabold text-base">Câmera Ao Vivo Indisponível</h4>
+                <p id="scanner-live-error-msg" class="text-xs text-slate-600 leading-relaxed">
+                    Verifique a permissão da câmera no navegador ou use o campo abaixo para digitar/bipar o IMEI.
+                </p>
+                <div class="space-y-2 pt-1">
+                    <button type="button" onclick="openBarcodeScanner(currentScannerTarget)" class="w-full py-3 px-4 rounded-2xl bg-blue-600 active:bg-blue-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg">
+                        <i class="fa-solid fa-rotate-right"></i> Tentar Novamente
+                    </button>
+                    <button type="button" onclick="closeBarcodeScanner()" class="w-full py-3 px-4 rounded-2xl bg-slate-100 active:bg-slate-200 font-bold text-xs text-slate-700">
+                        Digitar IMEI Manualmente
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="relative z-20 bg-black/95 px-4 py-3 w-full">
+            <div class="max-w-sm mx-auto">
+                <button type="button" onclick="closeBarcodeScanner()" class="w-full py-3 rounded-2xl bg-slate-800 text-white font-bold text-sm border border-slate-700">
+                    Cancelar Leitura
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Confirmação -->
+    <div id="confirm-modal" class="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 animate-pop border border-slate-200">
+            <h3 id="confirm-title" class="text-lg font-extrabold text-slate-900 mb-1">Confirmar Ação</h3>
+            <p id="confirm-message" class="text-slate-600 text-sm mb-6">Tem certeza?</p>
+            <div class="grid grid-cols-2 gap-3">
+                <button type="button" id="confirm-cancel-btn" class="h-12 rounded-2xl font-bold text-slate-700 bg-slate-100 text-sm">Cancelar</button>
+                <button type="button" id="confirm-ok-btn" class="h-12 rounded-2xl font-bold text-white bg-red-600 text-sm">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Senha Admin -->
+    <div id="admin-pin-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div id="admin-pin-card" class="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 animate-pop border border-slate-200">
+            <div class="flex items-center justify-between mb-3">
+                <div class="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center text-xl"><i class="fa-solid fa-shield-halved"></i></div>
+                <button type="button" onclick="closeAdminPinModal()" class="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <h3 class="text-lg font-extrabold text-slate-900">Acesso Restrito - Admin</h3>
+            <p id="admin-pin-subtitle" class="text-xs text-slate-500 mt-1">Digite o PIN do admin para editar ou incluir cadastros.</p>
+
+            <form onsubmit="handleAdminPinSubmit(event)" class="mt-4 space-y-3">
+                <input type="password" id="admin-pin-input" inputmode="numeric" maxlength="12" placeholder="••••"
+                    class="w-full h-14 px-4 text-center tracking-[0.45em] font-mono text-2xl font-black bg-slate-50 border-2 border-slate-300 focus:border-blue-600 focus:bg-white rounded-2xl text-slate-900 outline-none">
+                <p id="admin-pin-error" class="hidden text-xs font-bold text-red-600 text-center">Senha incorreta.</p>
+
+                <div class="grid grid-cols-3 gap-2 pt-1">
+                    <button type="button" onclick="appendPinDigit('1')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">1</button>
+                    <button type="button" onclick="appendPinDigit('2')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">2</button>
+                    <button type="button" onclick="appendPinDigit('3')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">3</button>
+                    <button type="button" onclick="appendPinDigit('4')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">4</button>
+                    <button type="button" onclick="appendPinDigit('5')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">5</button>
+                    <button type="button" onclick="appendPinDigit('6')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">6</button>
+                    <button type="button" onclick="appendPinDigit('7')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">7</button>
+                    <button type="button" onclick="appendPinDigit('8')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">8</button>
+                    <button type="button" onclick="appendPinDigit('9')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">9</button>
+                    <button type="button" onclick="clearPinInput()" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-bold text-xs text-slate-600">Limpar</button>
+                    <button type="button" onclick="appendPinDigit('0')" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 font-mono font-extrabold text-lg text-slate-800">0</button>
+                    <button type="button" onclick="backspacePinDigit()" class="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-slate-700 flex items-center justify-center"><i class="fa-solid fa-delete-left"></i></button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5 pt-2">
+                    <button type="button" onclick="closeAdminPinModal()" class="h-12 rounded-2xl font-bold text-slate-700 bg-slate-100 text-sm">Cancelar</button>
+                    <button type="submit" class="h-12 rounded-2xl font-extrabold text-white bg-blue-600 text-sm shadow-md">Desbloquear</button>
+                </div>
+            </form>
+            <div id="default-pin-hint" class="mt-3 pt-2 border-t border-slate-100 text-center text-[11px] text-slate-400">
+                Senha inicial padrão: <span class="font-mono font-bold text-slate-600">1234</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Alterar Senha -->
+    <div id="change-pin-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 animate-pop border border-slate-200">
+            <h3 class="text-base font-extrabold text-slate-900 mb-3">Alterar Senha Admin na Planilha</h3>
+            <form onsubmit="handleChangePinSubmit(event)" class="space-y-3">
+                <input type="password" id="current-pin-input" inputmode="numeric" required placeholder="Senha atual" class="w-full h-12 px-3.5 bg-slate-50 border border-slate-300 rounded-2xl font-mono font-bold text-slate-900 outline-none">
+                <input type="password" id="new-pin-input" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required placeholder="Nova senha (4 a 8 dígitos)" class="w-full h-12 px-3.5 bg-slate-50 border border-slate-300 rounded-2xl font-mono font-bold text-slate-900 outline-none">
+                <input type="password" id="confirm-new-pin-input" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" required placeholder="Confirmar nova senha" class="w-full h-12 px-3.5 bg-slate-50 border border-slate-300 rounded-2xl font-mono font-bold text-slate-900 outline-none">
+                <div class="grid grid-cols-2 gap-2.5 pt-2">
+                    <button type="button" onclick="closeChangePinModal()" class="h-12 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm">Cancelar</button>
+                    <button type="submit" id="btn-save-new-pin" class="h-12 rounded-2xl bg-blue-600 text-white font-extrabold text-sm">Salvar Senha</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Cabeçalho -->
+    <header class="bg-slate-900 text-white shadow-md sticky top-0 z-30 border-b border-slate-800 w-full">
+        <div class="max-w-2xl mx-auto px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center shrink-0"><i class="fa-solid fa-table text-white text-base"></i></div>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <h1 class="font-extrabold text-sm sm:text-base tracking-tight leading-none">Portaria Galpão</h1>
+                        <span id="sheets-sync-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            <i class="fa-solid fa-rotate animate-spin"></i> Sincronizando
+                        </span>
+                    </div>
+                    <p class="text-[10px] text-slate-400 mt-0.5 truncate">Conectado ao Google Sheets</p>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" id="sound-toggle-btn" onclick="toggleSound()" title="Som" class="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 text-emerald-400 flex items-center justify-center text-xs">
+                    <i id="sound-icon" class="fa-solid fa-volume-high"></i>
+                </button>
+                <button type="button" onclick="syncFromGoogleSheets(true)" title="Atualizar" class="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 text-blue-400 flex items-center justify-center text-xs">
+                    <i class="fa-solid fa-arrows-rotate"></i>
+                </button>
+                <div class="text-right bg-slate-800/80 px-2 py-1 rounded-xl border border-slate-700">
+                    <div id="clock-time" class="font-mono font-extrabold text-[11px] text-white leading-none">00:00:00</div>
+                    <div id="clock-date" class="text-[9px] text-slate-400 mt-0.5">--/--/----</div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Conteúdo Principal -->
+    <main class="flex-1 w-full max-w-2xl mx-auto px-3.5 pt-3.5 space-y-3.5 overflow-x-hidden">
+
+        <!-- ABA 1: PORTARIA -->
+        <section id="view-portaria" class="space-y-3.5 w-full">
+            <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 w-full">
+                <div class="flex items-center justify-between mb-2.5">
+                    <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">1. Direção do Acesso</span>
+                    <span id="active-direction-label" class="text-[11px] font-extrabold text-emerald-600">MODO: ENTRADA</span>
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <button type="button" id="btn-mode-entrada" onclick="setMovementType('ENTRADA')" class="h-14 rounded-2xl border-2 border-emerald-600 bg-emerald-600 text-white shadow-md flex items-center justify-center gap-2 font-black text-sm sm:text-base">
+                        <i class="fa-solid fa-arrow-right-to-bracket text-lg"></i><span>ENTRADA</span>
+                    </button>
+                    <button type="button" id="btn-mode-saida" onclick="setMovementType('SAIDA')" class="h-14 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 flex items-center justify-center gap-2 font-black text-sm sm:text-base">
+                        <i class="fa-solid fa-arrow-right-from-bracket text-lg"></i><span>SAÍDA</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 space-y-3 w-full">
+                <span class="block text-[11px] font-extrabold uppercase tracking-wider text-slate-400">2. Leitura do Código de Barras (IMEI)</span>
+                <button type="button" onclick="openBarcodeScanner('portaria')" class="w-full h-14 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center gap-2.5 active:scale-[0.99] transition">
+                    <i class="fa-solid fa-barcode text-xl"></i><span>Ler Código de Barras</span>
+                </button>
+                <form onsubmit="handleScanSubmit(event)" class="flex items-center gap-2 w-full">
+                    <input type="tel" id="imei-scanner-input" oninput="handleAutoImeiInput(this)" inputmode="numeric" maxlength="20" placeholder="Digite ou bipe o IMEI..." class="min-w-0 flex-1 h-12 px-3.5 bg-slate-50 border-2 border-slate-200 focus:border-blue-600 rounded-2xl font-mono text-sm font-extrabold text-slate-900 placeholder-slate-400 outline-none">
+                    <button type="submit" class="h-12 px-4 rounded-2xl bg-slate-900 text-white font-extrabold text-xs sm:text-sm shrink-0">Validar</button>
+                </form>
+            </div>
+
+            <!-- Cartão de Resultado -->
+            <div id="scan-result-wrapper" class="w-full">
+                <div id="result-idle" class="bg-white rounded-3xl border-2 border-dashed border-slate-300 p-7 text-center">
+                    <i class="fa-solid fa-id-badge text-3xl text-slate-400 mb-2"></i>
+                    <h3 class="font-extrabold text-slate-700 text-base">Aguardando Leitura</h3>
+                    <p class="text-xs text-slate-500 mt-1">Os registros são gravados direto na sua Planilha Google.</p>
+                </div>
+
+                <div id="result-active" class="hidden rounded-3xl shadow-xl border-2 border-emerald-500 overflow-hidden bg-white w-full">
+                    <div id="result-banner" class="p-4 text-white flex items-center justify-between gap-2 bg-emerald-600">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div id="result-status-icon" class="text-2xl shrink-0"><i class="fa-solid fa-circle-check"></i></div>
+                            <div class="min-w-0">
+                                <div id="result-status-title" class="font-black text-lg leading-none truncate">ACESSO LIBERADO</div>
+                                <div id="result-status-subtitle" class="text-xs font-bold text-white/90 mt-1">ENTRADA autorizada</div>
+                            </div>
+                        </div>
+                        <div id="result-timestamp" class="font-mono text-xs font-extrabold bg-black/25 px-2.5 py-1.5 rounded-xl shrink-0">00:00:00</div>
+                    </div>
+
+                    <div class="bg-white p-5 flex flex-col items-center text-center">
+                        <div class="relative mb-4">
+                            <div id="result-photo-frame" class="w-36 h-36 rounded-3xl overflow-hidden border-4 border-emerald-500 shadow-lg bg-slate-100">
+                                <img id="result-photo" src="" alt="Foto" class="w-full h-full object-cover">
+                            </div>
+                            <span id="result-movement-badge" class="absolute -bottom-3 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full text-xs font-black uppercase bg-emerald-600 text-white border-2 border-white">ENTRADA</span>
+                        </div>
+                        <h2 id="result-name" class="font-black text-lg text-slate-900 mt-2">Nome</h2>
+                        <div class="mt-1 px-3 py-1 rounded-full bg-slate-100 text-slate-600 font-mono text-xs font-bold">IMEI: <span id="result-imei">000</span></div>
+
+                        <!-- Alerta de Regra Casada (Entrada x Saída) -->
+                        <div id="result-sequence-alert" class="hidden w-full mt-3.5 p-3.5 rounded-2xl bg-red-50 border-2 border-red-400 text-red-900 text-xs font-bold text-left flex items-start gap-2.5">
+                            <i class="fa-solid fa-triangle-exclamation text-red-600 text-base mt-0.5 shrink-0"></i>
+                            <div id="result-sequence-alert-text"></div>
+                        </div>
+
+                        <div class="w-full grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-slate-100 text-left">
+                            <div class="bg-slate-50 p-2 rounded-2xl border border-slate-100 min-w-0"><div class="text-[9px] font-extrabold text-slate-400">OPERAÇÃO</div><div id="result-operacao" class="text-xs font-extrabold text-slate-800 truncate">-</div></div>
+                            <div class="bg-slate-50 p-2 rounded-2xl border border-slate-100 min-w-0"><div class="text-[9px] font-extrabold text-slate-400">TURNO</div><div id="result-turno" class="text-xs font-extrabold text-slate-800 truncate">-</div></div>
+                            <div class="bg-slate-50 p-2 rounded-2xl border border-slate-100 min-w-0"><div class="text-[9px] font-extrabold text-slate-400">HORÁRIO</div><div id="result-horario-previsto" class="text-xs font-extrabold text-slate-800 truncate">--:--</div></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ABA 2: CADASTROS -->
+        <section id="view-cadastro" class="hidden space-y-4 w-full">
+            <div class="bg-slate-900 text-white rounded-3xl p-3.5 flex items-center justify-between gap-2 border border-slate-800">
+                <div class="flex items-center gap-2 min-w-0"><i class="fa-solid fa-unlock-keyhole text-emerald-400"></i><span class="text-xs font-extrabold text-emerald-400 truncate">Modo Admin</span></div>
+                <div class="flex gap-1.5 shrink-0">
+                    <button type="button" onclick="openChangePinModal()" class="h-9 px-2.5 rounded-xl bg-slate-800 border border-slate-700 text-xs font-bold">Alterar Senha</button>
+                    <button type="button" onclick="lockAdminSession()" class="h-9 px-2.5 rounded-xl bg-amber-500/20 text-amber-300 text-xs font-extrabold">Bloquear</button>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 flex items-center justify-between gap-2">
+                <div>
+                    <h2 class="font-extrabold text-slate-900 text-base">Aparelhos na Planilha</h2>
+                    <p class="text-xs text-slate-500"><span id="cadastro-count-label">0</span> cadastrados</p>
+                </div>
+                <button type="button" onclick="openUserFormDrawer()" class="h-11 px-4 rounded-2xl bg-blue-600 text-white font-extrabold text-sm flex items-center gap-2 shrink-0"><i class="fa-solid fa-plus"></i><span>Novo</span></button>
+            </div>
+
+            <div id="user-form-card" class="hidden bg-white rounded-3xl shadow-lg border-2 border-blue-500/30 p-4 space-y-4">
+                <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                    <h3 id="form-title" class="font-extrabold text-base text-slate-900">Novo Cadastro</h3>
+                    <button type="button" onclick="closeUserFormDrawer()" class="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form id="user-form" onsubmit="handleUserFormSubmit(event)" class="space-y-3">
+                    <input type="hidden" id="edit-user-id" value="">
+                    <div class="bg-slate-50 p-3 rounded-2xl border border-slate-200 flex items-center gap-3">
+                        <img id="form-photo-preview" src="" alt="Preview" class="w-16 h-16 rounded-2xl object-cover bg-slate-200 shrink-0">
+                        <div class="flex-1 space-y-1.5">
+                            <div class="text-xs font-extrabold text-slate-700">Foto do Colaborador</div>
+                            <label class="cursor-pointer h-10 px-3 rounded-xl bg-blue-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 w-full">
+                                <i class="fa-solid fa-image"></i> Escolher Foto da Galeria
+                                <input type="file" accept="image/*" onchange="handlePhotoUpload(event)" class="hidden">
+                            </label>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-2 w-full">
+                        <input type="tel" id="form-imei" required placeholder="IMEI do aparelho (15 dígitos)" class="min-w-0 flex-1 h-12 px-3.5 bg-slate-50 border border-slate-300 rounded-2xl font-mono text-sm font-bold text-slate-900 outline-none">
+                        <button type="button" onclick="openBarcodeScanner('cadastro')" class="h-12 px-3.5 rounded-2xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"><i class="fa-solid fa-barcode text-blue-400"></i><span>Ler IMEI</span></button>
+                    </div>
+                    <input type="text" id="form-nome" required placeholder="Nome completo" class="w-full h-12 px-3.5 bg-slate-50 border border-slate-300 rounded-2xl text-sm font-semibold text-slate-900 outline-none">
+                    <div class="grid grid-cols-2 gap-2">
+                        <select id="form-operacao" class="h-12 px-3 bg-slate-50 border border-slate-300 rounded-2xl text-sm font-semibold text-slate-900 outline-none">
+                            <option value="Amazon">Amazon</option>
+                            <option value="LASA">LASA</option>
+                            <option value="HUB">HUB</option>
+                            <option value="Last Mile">Last Mile</option>
+                            <option value="Gestão">Gestão</option>
+                        </select>
+                        <select id="form-turno" class="h-12 px-3 bg-slate-50 border border-slate-300 rounded-2xl text-sm font-semibold text-slate-900 outline-none">
+                            <option value="1º Turno">1º Turno</option>
+                            <option value="2º Turno">2º Turno</option>
+                            <option value="3º Turno">3º Turno</option>
+                            <option value="Comercial">Comercial</option>
+                        </select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <input type="time" id="form-entrada" value="08:00" required class="h-12 px-3 bg-slate-50 border border-slate-300 rounded-2xl text-sm font-bold text-slate-900 outline-none">
+                        <input type="time" id="form-saida" value="17:00" required class="h-12 px-3 bg-slate-50 border border-slate-300 rounded-2xl text-sm font-bold text-slate-900 outline-none">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <label class="cursor-pointer"><input type="radio" name="form-status" value="ATIVO" checked class="peer sr-only"><div class="h-11 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 peer-checked:border-emerald-600 peer-checked:bg-emerald-50 peer-checked:text-emerald-700 font-extrabold text-xs flex items-center justify-center">AUTORIZADO</div></label>
+                        <label class="cursor-pointer"><input type="radio" name="form-status" value="BLOQUEADO" class="peer sr-only"><div class="h-11 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 peer-checked:border-red-600 peer-checked:bg-red-50 peer-checked:text-red-700 font-extrabold text-xs flex items-center justify-center">BLOQUEADO</div></label>
+                    </div>
+                    <button type="submit" id="btn-submit-user" class="w-full py-3.5 rounded-2xl bg-blue-600 text-white font-extrabold text-sm">Salvar na Planilha</button>
+                </form>
+            </div>
+
+            <div id="users-cards-list" class="space-y-3"></div>
+        </section>
+
+        <!-- ABA 3: HISTÓRICO -->
+        <section id="view-historico" class="hidden space-y-4 w-full">
+            <div class="bg-white rounded-3xl shadow-sm border border-slate-200 p-4 flex items-center justify-between gap-2">
+                <div>
+                    <h2 class="font-extrabold text-slate-900 text-base">Últimos Registros na Planilha</h2>
+                    <p class="text-xs text-slate-500"><span id="log-count-label">0</span> lançamentos exibidos</p>
+                </div>
+                <button type="button" onclick="syncFromGoogleSheets(true)" class="h-10 px-3 rounded-xl bg-blue-50 text-blue-700 text-xs font-bold shrink-0">Atualizar</button>
+            </div>
+            <div id="logs-cards-list" class="space-y-2.5"></div>
+        </section>
+
+    </main>
+
+    <!-- Navegação Inferior -->
+    <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-40 bottom-nav-safe w-full">
+        <div class="max-w-2xl mx-auto grid grid-cols-3 h-16">
+            <button type="button" id="nav-btn-portaria" onclick="switchTab('portaria')" class="flex flex-col items-center justify-center gap-1 text-blue-600 font-extrabold text-xs">
+                <i class="fa-solid fa-qrcode text-base"></i>
+                <span>Portaria</span>
+            </button>
+            <button type="button" id="nav-btn-cadastro" onclick="switchTab('cadastro')" class="flex flex-col items-center justify-center gap-1 text-slate-400 font-bold text-xs">
+                <i class="fa-solid fa-mobile-screen-button text-base"></i>
+                <span>Cadastros</span>
+            </button>
+            <button type="button" id="nav-btn-historico" onclick="switchTab('historico')" class="flex flex-col items-center justify-center gap-1 text-slate-400 font-bold text-xs">
+                <i class="fa-solid fa-clock-rotate-left text-base"></i>
+                <span>Histórico</span>
+            </button>
+        </div>
+    </nav>
+
+    <script>
+        const SHEETS_WEBAPP_URL = 'https://script.google.com/a/macros/nunesgestaooperacional.com/s/AKfycbz4PtnRUHBRsQqqjNKDBt1HAttb8nHw_Z_1cIAOEN_b_gko6Nqk25DaJPCEP9MPW1o/exec';
+
+        const STORAGE_KEYS = {
+            USERS: 'portaria_imei_users_v1',
+            LOGS: 'portaria_imei_logs_v1',
+            PIN: 'portaria_imei_pin_v1',
+            SOUND: 'portaria_imei_sound_v1'
+        };
+
+        const DEFAULT_PHOTO = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" fill="#e2e8f0"/><circle cx="80" cy="62" r="28" fill="#94a3b8"/><path d="M28 144c4-28 26-44 52-44s48 16 52 44" fill="#94a3b8"/></svg>'
+        );
+
+        let movementType = 'ENTRADA';
+        let isAdminUnlocked = false;
+        let pendingAdminCallback = null;
+        let soundEnabled = localStorage.getItem(STORAGE_KEYS.SOUND) !== 'false';
+        let adminPin = localStorage.getItem(STORAGE_KEYS.PIN) || '1234';
+        let formPhotoBase64 = DEFAULT_PHOTO;
+
+        let users = [];
+        let logs = [];
+
+        let currentScannerTarget = 'portaria';
+        let scannerStream = null;
+        let scannerRafId = null;
+        let scannerLocked = false;
+        let currentFacingMode = 'environment';
+        let availableVideoDevices = [];
+        let activeDeviceIndex = 0;
+        let torchEnabled = false;
+        let barcodeDetector = null;
+
+        const zxingHints = new Map();
+        zxingHints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+            ZXing.BarcodeFormat.CODE_128,
+            ZXing.BarcodeFormat.CODE_39,
+            ZXing.BarcodeFormat.EAN_13,
+            ZXing.BarcodeFormat.ITF
+        ]);
+        const zxingReader = new ZXing.BrowserMultiFormatReader(zxingHints);
+        const cropCanvas = document.createElement('canvas');
+        const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+
+        if ('BarcodeDetector' in window) {
+            BarcodeDetector.getSupportedFormats()
+                .then((formats) => {
+                    const wanted = ['code_128', 'code_39', 'ean_13', 'itf'].filter((f) => formats.includes(f));
+                    if (wanted.length) {
+                        barcodeDetector = new BarcodeDetector({ formats: wanted });
+                    }
+                })
+                .catch(() => {});
+        }
+
+        function toast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const el = document.createElement('div');
+            const palette = {
+                success: 'bg-emerald-600 text-white border-emerald-700',
+                error: 'bg-red-600 text-white border-red-700',
+                warn: 'bg-amber-500 text-slate-950 border-amber-600',
+                info: 'bg-slate-900 text-white border-slate-700'
+            };
+            el.className = `pointer-events-auto px-4 py-3 rounded-2xl border shadow-xl text-xs font-extrabold flex items-center gap-2 animate-pop ${palette[type] || palette.info}`;
+            el.textContent = message;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 3200);
+        }
+
+        function playBeep(ok = true) {
+            if (!soundEnabled) return;
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = ok ? 'sine' : 'sawtooth';
+                osc.frequency.value = ok ? 880 : 240;
+                gain.gain.value = 0.08;
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + (ok ? 0.12 : 0.25));
+            } catch (_) {}
+        }
+
+        function toggleSound() {
+            soundEnabled = !soundEnabled;
+            localStorage.setItem(STORAGE_KEYS.SOUND, String(soundEnabled));
+            const icon = document.getElementById('sound-icon');
+            icon.className = soundEnabled ? 'fa-solid fa-volume-high' : 'fa-solid fa-volume-xmark';
+            toast(soundEnabled ? 'Som ativado' : 'Som desativado');
+        }
+
+        function updateClock() {
+            const now = new Date();
+            document.getElementById('clock-time').textContent = now.toLocaleTimeString('pt-BR');
+            document.getElementById('clock-date').textContent = now.toLocaleDateString('pt-BR');
+        }
+
+        function normalizeUser(u) {
+            return {
+                id: String(u.id || ('usr-' + Date.now())),
+                imei: String(u.imei || '').replace(/\D/g, ''),
+                nome: String(u.nome || ''),
+                operacao: String(u.operacao || 'Amazon'),
+                turno: String(u.turno || '1º Turno'),
+                entradaPrevista: String(u.entradaPrevista || u.entrada || '08:00'),
+                saidaPrevista: String(u.saidaPrevista || u.saida || '17:00'),
+                status: String(u.status || 'ATIVO'),
+                foto: String(u.foto || DEFAULT_PHOTO)
+            };
+        }
+
+        function normalizeLog(l) {
+            const isLiberado = (l.status === 'LIBERADO') || Boolean(l.authorized);
+            return {
+                id: String(l.id || ('log-' + Date.now())),
+                data: String(l.data || l.date || ''),
+                hora: String(l.hora || l.time || ''),
+                movimento: String(l.movimento || l.tipo || 'ENTRADA'),
+                status: isLiberado ? 'LIBERADO' : String(l.status || l.denyReason || 'NEGADO'),
+                nome: String(l.nome || ''),
+                operacao: String(l.operacao || '-'),
+                turno: String(l.turno || '-'),
+                imei: String(l.imei || '').replace(/\D/g, ''),
+                timestamp: String(l.timestamp || new Date().toISOString())
+            };
+        }
+
+        function loadLocalCache() {
+            try {
+                const savedUsers = JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS) || '[]');
+                const savedLogs = JSON.parse(localStorage.getItem(STORAGE_KEYS.LOGS) || '[]');
+                if (Array.isArray(savedUsers)) users = savedUsers.map(normalizeUser);
+                if (Array.isArray(savedLogs)) logs = savedLogs.map(normalizeLog);
+            } catch (_) {}
+        }
+
+        function saveLocalCache() {
+            localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+            localStorage.setItem(STORAGE_KEYS.LOGS, JSON.stringify(logs));
+        }
+
+        function setSyncBadge(state, text) {
+            const badge = document.getElementById('sheets-sync-badge');
+            if (!badge) return;
+            if (state === 'syncing') {
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+                badge.innerHTML = `<i class="fa-solid fa-rotate animate-spin"></i> ${text || 'Sincronizando'}`;
+            } else if (state === 'ok') {
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+                badge.innerHTML = `<i class="fa-solid fa-check"></i> ${text || 'Sincronizado'}`;
+            } else {
+                badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-slate-700 text-slate-200 border border-slate-600';
+                badge.innerHTML = `<i class="fa-solid fa-hard-drive"></i> ${text || 'Local'}`;
+            }
+        }
+
+        async function syncFromGoogleSheets(showFeedback = false) {
+            setSyncBadge('syncing', 'Sincronizando');
+
+            if (!SHEETS_WEBAPP_URL) {
+                setSyncBadge('local', 'Modo Local');
+                renderUsers();
+                renderLogs();
+                if (showFeedback) toast('Usando armazenamento local (configure SHEETS_WEBAPP_URL).', 'warn');
+                return;
+            }
+
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+            try {
+                const res = await fetch(`${SHEETS_WEBAPP_URL}?action=sync`, { signal: controller.signal });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+
+                if (Array.isArray(data.users)) users = data.users.map(normalizeUser);
+                if (Array.isArray(data.logs)) logs = data.logs.map(normalizeLog);
+                const remotePin = data.pin || data.adminPin;
+                if (remotePin) {
+                    adminPin = String(remotePin);
+                    localStorage.setItem(STORAGE_KEYS.PIN, adminPin);
+                }
+
+                saveLocalCache();
+                renderUsers();
+                renderLogs();
+                setSyncBadge('ok', 'Sincronizado');
+                if (showFeedback) toast('Planilha sincronizada.', 'success');
+            } catch (_) {
+                renderUsers();
+                renderLogs();
+                setSyncBadge('local', 'Sem conexão');
+                if (showFeedback) toast('Não foi possível sincronizar agora; exibindo dados locais.', 'warn');
+            } finally {
+                clearTimeout(timeoutId);
+            }
+        }
+
+        async function postToSheets(payload) {
+            if (!SHEETS_WEBAPP_URL) return false;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000);
+            try {
+                const res = await fetch(SHEETS_WEBAPP_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify(payload),
+                    signal: controller.signal
+                });
+                return res.ok;
+            } catch (_) {
+                return false;
+            } finally {
+                clearTimeout(timeoutId);
+            }
+        }
+
+        function switchTab(tab) {
+            if (tab === 'cadastro' && !isAdminUnlocked) {
+                openAdminPinModal(() => {
+                    isAdminUnlocked = true;
+                    switchTab('cadastro');
+                });
+                return;
+            }
+
+            ['portaria', 'cadastro', 'historico'].forEach((name) => {
+                document.getElementById(`view-${name}`).classList.toggle('hidden', name !== tab);
+                const btn = document.getElementById(`nav-btn-${name}`);
+                if (btn) {
+                    btn.className = name === tab
+                        ? 'flex flex-col items-center justify-center gap-1 text-blue-600 font-extrabold text-xs'
+                        : 'flex flex-col items-center justify-center gap-1 text-slate-400 font-bold text-xs';
+                }
+            });
+
+            if (tab === 'cadastro') renderUsers();
+            if (tab === 'historico') renderLogs();
+        }
+
+        function setMovementType(type) {
+            movementType = type;
+            const isEntrada = type === 'ENTRADA';
+            document.getElementById('active-direction-label').textContent = `MODO: ${isEntrada ? 'ENTRADA' : 'SAÍDA'}`;
+            document.getElementById('active-direction-label').className = `text-[11px] font-extrabold ${isEntrada ? 'text-emerald-600' : 'text-amber-600'}`;
+
+            document.getElementById('btn-mode-entrada').className = isEntrada
+                ? 'h-14 rounded-2xl border-2 border-emerald-600 bg-emerald-600 text-white shadow-md flex items-center justify-center gap-2 font-black text-sm sm:text-base'
+                : 'h-14 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 flex items-center justify-center gap-2 font-black text-sm sm:text-base';
+
+            document.getElementById('btn-mode-saida').className = !isEntrada
+                ? 'h-14 rounded-2xl border-2 border-amber-600 bg-amber-600 text-white shadow-md flex items-center justify-center gap-2 font-black text-sm sm:text-base'
+                : 'h-14 rounded-2xl border-2 border-slate-200 bg-slate-50 text-slate-600 flex items-center justify-center gap-2 font-black text-sm sm:text-base';
+        }
+
+        function handleAutoImeiInput(input) {
+            const cleaned = input.value.replace(/\D/g, '');
+            if (input.value !== cleaned) input.value = cleaned;
+            if (cleaned.length === 15) {
+                validateImei(cleaned);
+                input.value = '';
+            }
+        }
+
+        function handleScanSubmit(event) {
+            event.preventDefault();
+            const input = document.getElementById('imei-scanner-input');
+            const digits = input.value.replace(/\D/g, '');
+            if (!digits) {
+                toast('Informe um IMEI válido.', 'warn');
+                return;
+            }
+            validateImei(digits);
+            input.value = '';
+        }
+
+        function validateImei(imei) {
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString('pt-BR');
+            const dateStr = now.toLocaleDateString('pt-BR');
+            const user = users.find((u) => String(u.imei).replace(/\D/g, '') === imei);
+
+            document.getElementById('result-idle').classList.add('hidden');
+            const activeCard = document.getElementById('result-active');
+            activeCard.classList.remove('hidden');
+
+            const banner = document.getElementById('result-banner');
+            const statusIcon = document.getElementById('result-status-icon');
+            const statusTitle = document.getElementById('result-status-title');
+            const statusSubtitle = document.getElementById('result-status-subtitle');
+            const photoFrame = document.getElementById('result-photo-frame');
+            const badge = document.getElementById('result-movement-badge');
+            const seqAlert = document.getElementById('result-sequence-alert');
+            const seqAlertText = document.getElementById('result-sequence-alert-text');
+
+            document.getElementById('result-timestamp').textContent = timeStr;
+            document.getElementById('result-imei').textContent = imei;
+
+            if (!user) {
+                playBeep(false);
+                activeCard.className = 'rounded-3xl shadow-xl border-2 border-red-500 overflow-hidden bg-white w-full animate-shake';
+                banner.className = 'p-4 text-white flex items-center justify-between gap-2 bg-red-600';
+                statusIcon.innerHTML = '<i class="fa-solid fa-circle-xmark"></i>';
+                statusTitle.textContent = 'IMEI NÃO CADASTRADO';
+                statusSubtitle.textContent = `${movementType} recusada`;
+                photoFrame.className = 'w-36 h-36 rounded-3xl overflow-hidden border-4 border-red-500 shadow-lg bg-slate-100';
+                document.getElementById('result-photo').src = DEFAULT_PHOTO;
+                badge.textContent = movementType;
+                badge.className = 'absolute -bottom-3 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full text-xs font-black uppercase bg-red-600 text-white border-2 border-white';
+                document.getElementById('result-name').textContent = 'Aparelho Desconhecido';
+                document.getElementById('result-operacao').textContent = '-';
+                document.getElementById('result-turno').textContent = '-';
+                document.getElementById('result-horario-previsto').textContent = '--:--';
+                seqAlert.classList.add('hidden');
+                recordLog({ imei, nome: 'Não cadastrado', operacao: '-', turno: '-', movimento: movementType, status: 'NEGADO', data: dateStr, hora: timeStr });
+                return;
+            }
+
+            const lastLog = logs.find((l) => String(l.imei).replace(/\D/g, '') === imei);
+            const sequenceConflict = lastLog && lastLog.movimento === movementType;
+            const isBlocked = String(user.status || '').toUpperCase() === 'BLOQUEADO';
+
+            document.getElementById('result-photo').src = user.foto || DEFAULT_PHOTO;
+            document.getElementById('result-name').textContent = user.nome || 'Sem nome';
+            document.getElementById('result-operacao').textContent = user.operacao || '-';
+            document.getElementById('result-turno').textContent = user.turno || '-';
+            document.getElementById('result-horario-previsto').textContent = `${user.entradaPrevista || '--:--'} / ${user.saidaPrevista || '--:--'}`;
+            badge.textContent = movementType;
+
+            if (isBlocked) {
+                playBeep(false);
+                activeCard.className = 'rounded-3xl shadow-xl border-2 border-red-500 overflow-hidden bg-white w-full animate-shake';
+                banner.className = 'p-4 text-white flex items-center justify-between gap-2 bg-red-600';
+                statusIcon.innerHTML = '<i class="fa-solid fa-ban"></i>';
+                statusTitle.textContent = 'ACESSO BLOQUEADO';
+                statusSubtitle.textContent = 'Cadastro bloqueado na planilha';
+                photoFrame.className = 'w-36 h-36 rounded-3xl overflow-hidden border-4 border-red-500 shadow-lg bg-slate-100';
+                badge.className = 'absolute -bottom-3 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full text-xs font-black uppercase bg-red-600 text-white border-2 border-white';
+                seqAlert.classList.add('hidden');
+                recordLog({ imei, nome: user.nome, operacao: user.operacao, turno: user.turno, movimento: movementType, status: 'BLOQUEADO', data: dateStr, hora: timeStr });
+                return;
+            }
+
+            playBeep(true);
+            activeCard.className = 'rounded-3xl shadow-xl border-2 border-emerald-500 overflow-hidden bg-white w-full animate-pop';
+            banner.className = 'p-4 text-white flex items-center justify-between gap-2 bg-emerald-600';
+            statusIcon.innerHTML = '<i class="fa-solid fa-circle-check"></i>';
+            statusTitle.textContent = 'ACESSO LIBERADO';
+            statusSubtitle.textContent = `${movementType} registrada`;
+            photoFrame.className = 'w-36 h-36 rounded-3xl overflow-hidden border-4 border-emerald-500 shadow-lg bg-slate-100';
+            badge.className = `absolute -bottom-3 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full text-xs font-black uppercase text-white border-2 border-white ${movementType === 'ENTRADA' ? 'bg-emerald-600' : 'bg-amber-600'}`;
+
+            if (sequenceConflict) {
+                seqAlert.classList.remove('hidden');
+                seqAlertText.textContent = `Atenção: o último registro deste IMEI também foi ${lastLog.movimento} (${lastLog.data} às ${lastLog.hora}).`;
+            } else {
+                seqAlert.classList.add('hidden');
+            }
+
+            recordLog({ imei, nome: user.nome, operacao: user.operacao, turno: user.turno, movimento: movementType, status: 'LIBERADO', data: dateStr, hora: timeStr });
+        }
+
+        function recordLog(entry) {
+            const item = normalizeLog({ id: 'log-' + Date.now(), timestamp: new Date().toISOString(), ...entry });
+            logs.unshift(item);
+            logs = logs.slice(0, 150);
+            saveLocalCache();
+            renderLogs();
+            postToSheets({ action: 'addLog', log: item });
+        }
+
+        function renderLogs() {
+            const container = document.getElementById('logs-cards-list');
+            document.getElementById('log-count-label').textContent = String(logs.length);
+            if (!logs.length) {
+                container.innerHTML = '<div class="bg-white rounded-3xl border border-slate-200 p-6 text-center text-xs text-slate-500">Nenhum registro lançado ainda.</div>';
+                return;
+            }
+            container.innerHTML = logs.map((l) => {
+                const ok = l.status === 'LIBERADO';
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-2">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${ok ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}">${l.status}</span>
+                                <span class="text-[11px] font-extrabold text-slate-700">${l.movimento}</span>
+                            </div>
+                            <div class="font-extrabold text-sm text-slate-900 truncate mt-1">${l.nome}</div>
+                            <div class="font-mono text-[11px] text-slate-500">IMEI: ${l.imei} • ${l.operacao || '-'}</div>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <div class="font-mono text-xs font-extrabold text-slate-800">${l.hora}</div>
+                            <div class="text-[10px] text-slate-400">${l.data}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function openUserFormDrawer(user = null) {
+            const card = document.getElementById('user-form-card');
+            card.classList.remove('hidden');
+            document.getElementById('form-title').textContent = user ? 'Editar Cadastro' : 'Novo Cadastro';
+            document.getElementById('edit-user-id').value = user ? user.id : '';
+            document.getElementById('form-imei').value = user ? user.imei : '';
+            document.getElementById('form-nome').value = user ? user.nome : '';
+            document.getElementById('form-operacao').value = user ? (user.operacao || 'Amazon') : 'Amazon';
+            document.getElementById('form-turno').value = user ? (user.turno || '1º Turno') : '1º Turno';
+            document.getElementById('form-entrada').value = user ? (user.entradaPrevista || '08:00') : '08:00';
+            document.getElementById('form-saida').value = user ? (user.saidaPrevista || '17:00') : '17:00';
+            formPhotoBase64 = user && user.foto ? user.foto : DEFAULT_PHOTO;
+            document.getElementById('form-photo-preview').src = formPhotoBase64;
+            const statusVal = user && user.status === 'BLOQUEADO' ? 'BLOQUEADO' : 'ATIVO';
+            const radio = document.querySelector(`input[name="form-status"][value="${statusVal}"]`);
+            if (radio) radio.checked = true;
+            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
+        function closeUserFormDrawer() {
+            document.getElementById('user-form-card').classList.add('hidden');
+            document.getElementById('user-form').reset();
+            formPhotoBase64 = DEFAULT_PHOTO;
+        }
+
+        function handlePhotoUpload(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                formPhotoBase64 = String(reader.result || DEFAULT_PHOTO);
+                document.getElementById('form-photo-preview').src = formPhotoBase64;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function handleUserFormSubmit(event) {
+            event.preventDefault();
+            const imei = document.getElementById('form-imei').value.replace(/\D/g, '');
+            const nome = document.getElementById('form-nome').value.trim();
+            if (!imei || !nome) {
+                toast('Preencha o IMEI e o nome.', 'warn');
+                return;
+            }
+
+            const existingId = document.getElementById('edit-user-id').value;
+            const statusRadio = document.querySelector('input[name="form-status"]:checked');
+            const record = normalizeUser({
+                id: existingId || ('usr-' + Date.now()),
+                imei,
+                nome,
+                operacao: document.getElementById('form-operacao').value,
+                turno: document.getElementById('form-turno').value,
+                entradaPrevista: document.getElementById('form-entrada').value,
+                saidaPrevista: document.getElementById('form-saida').value,
+                status: statusRadio ? statusRadio.value : 'ATIVO',
+                foto: formPhotoBase64 || DEFAULT_PHOTO
+            });
+
+            if (existingId) {
+                users = users.map((u) => (String(u.id) === String(existingId) ? record : u));
+            } else {
+                users = users.filter((u) => String(u.imei) !== imei);
+                users.unshift(record);
+            }
+
+            saveLocalCache();
+            renderUsers();
+            closeUserFormDrawer();
+            toast('Cadastro salvo.', 'success');
+            postToSheets({ action: 'saveUser', user: record });
+        }
+
+        function renderUsers() {
+            const list = document.getElementById('users-cards-list');
+            document.getElementById('cadastro-count-label').textContent = String(users.length);
+            if (!users.length) {
+                list.innerHTML = '<div class="bg-white rounded-3xl border border-slate-200 p-6 text-center text-xs text-slate-500">Nenhum aparelho cadastrado.</div>';
+                return;
+            }
+            list.innerHTML = users.map((u) => {
+                const blocked = String(u.status).toUpperCase() === 'BLOQUEADO';
+                return `
+                    <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <img src="${u.foto || DEFAULT_PHOTO}" alt="${u.nome}" class="w-12 h-12 rounded-2xl object-cover bg-slate-100 shrink-0">
+                            <div class="min-w-0">
+                                <div class="font-extrabold text-sm text-slate-900 truncate">${u.nome}</div>
+                                <div class="font-mono text-xs text-slate-600">IMEI: ${u.imei}</div>
+                                <div class="text-[11px] text-slate-400 truncate">${u.operacao} • ${u.turno} • <span class="font-extrabold ${blocked ? 'text-red-600' : 'text-emerald-600'}">${blocked ? 'BLOQUEADO' : 'AUTORIZADO'}</span></div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button type="button" onclick='openUserFormDrawer(${JSON.stringify(u).replace(/'/g, "&#39;")})' class="h-9 px-3 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Editar</button>
+                            <button type="button" onclick="deleteUser('${u.id}')" class="h-9 px-2.5 rounded-xl bg-red-50 text-red-600 text-xs font-bold"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function deleteUser(id) {
+            users = users.filter((u) => String(u.id) !== String(id));
+            saveLocalCache();
+            renderUsers();
+            toast('Cadastro removido.', 'info');
+            postToSheets({ action: 'deleteUser', id: String(id) });
+        }
+
+        function openAdminPinModal(onSuccess) {
+            pendingAdminCallback = onSuccess || null;
+            document.getElementById('admin-pin-input').value = '';
+            document.getElementById('admin-pin-error').classList.add('hidden');
+            const modal = document.getElementById('admin-pin-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            document.getElementById('admin-pin-input').focus();
+        }
+
+        function closeAdminPinModal() {
+            const modal = document.getElementById('admin-pin-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+            pendingAdminCallback = null;
+        }
+
+        function appendPinDigit(d) {
+            const inp = document.getElementById('admin-pin-input');
+            if (inp.value.length < 12) inp.value += d;
+        }
+
+        function clearPinInput() {
+            document.getElementById('admin-pin-input').value = '';
+        }
+
+        function backspacePinDigit() {
+            const inp = document.getElementById('admin-pin-input');
+            inp.value = inp.value.slice(0, -1);
+        }
+
+        function handleAdminPinSubmit(event) {
+            event.preventDefault();
+            const val = document.getElementById('admin-pin-input').value.trim();
+            if (val === adminPin) {
+                const cb = pendingAdminCallback;
+                closeAdminPinModal();
+                isAdminUnlocked = true;
+                if (typeof cb === 'function') cb();
+            } else {
+                document.getElementById('admin-pin-error').classList.remove('hidden');
+                const card = document.getElementById('admin-pin-card');
+                card.classList.remove('animate-shake');
+                void card.offsetWidth;
+                card.classList.add('animate-shake');
+            }
+        }
+
+        function lockAdminSession() {
+            isAdminUnlocked = false;
+            closeUserFormDrawer();
+            switchTab('portaria');
+            toast('Modo Admin bloqueado.');
+        }
+
+        function openChangePinModal() {
+            const modal = document.getElementById('change-pin-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeChangePinModal() {
+            const modal = document.getElementById('change-pin-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function handleChangePinSubmit(event) {
+            event.preventDefault();
+            const cur = document.getElementById('current-pin-input').value.trim();
+            const next = document.getElementById('new-pin-input').value.trim();
+            const conf = document.getElementById('confirm-new-pin-input').value.trim();
+            if (cur !== adminPin) {
+                toast('Senha atual incorreta.', 'error');
+                return;
+            }
+            if (next !== conf) {
+                toast('A confirmação da nova senha não confere.', 'error');
+                return;
+            }
+            adminPin = next;
+            localStorage.setItem(STORAGE_KEYS.PIN, adminPin);
+            postToSheets({ action: 'updatePin', pin: adminPin });
+            closeChangePinModal();
+            toast('Senha atualizada.', 'success');
+        }
+
+        async function openBarcodeScanner(target = 'portaria') {
+            currentScannerTarget = target;
+            scannerLocked = false;
+            torchEnabled = false;
+
+            document.getElementById('scanner-modal-title').textContent = target === 'cadastro'
+                ? 'Ler IMEI para Cadastro'
+                : 'Leitor de Código IMEI';
+            document.getElementById('scanner-status-hint').textContent = 'Alinhe o código de barras na linha vermelha';
+            document.getElementById('scanner-camera-fallback').classList.add('hidden');
+
+            const modal = document.getElementById('scanner-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            stopScannerStream();
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showScannerFallback('Seu navegador não suporta acesso à câmera.');
+                return;
+            }
+
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                availableVideoDevices = devices.filter((d) => d.kind === 'videoinput');
+                const switchBtn = document.getElementById('btn-switch-camera');
+                switchBtn.classList.toggle('hidden', availableVideoDevices.length < 2);
+
+                await startCameraStream();
+            } catch (err) {
+                const detalhe = err ? `${err.name}: ${err.message}` : 'Falha ao iniciar câmera';
+                showScannerFallback(`Não foi possível iniciar a câmera (${detalhe}). Se estiver no Apps Script, abra o HTML hospedado fora do iframe.`);
+            }
+        }
+
+        async function startCameraStream() {
+            stopScannerStream();
+            const video = document.getElementById('boleto-video');
+
+            const attempts = [
+                {
+                    audio: false,
+                    video: {
+                        facingMode: { ideal: currentFacingMode },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    }
+                },
+                {
+                    audio: false,
+                    video: { facingMode: { ideal: currentFacingMode } }
+                },
+                {
+                    audio: false,
+                    video: true
+                }
+            ];
+
+            let lastError = null;
+            for (const constraints of attempts) {
+                try {
+                    scannerStream = await navigator.mediaDevices.getUserMedia(constraints);
+                    break;
+                } catch (err) {
+                    lastError = err;
+                }
+            }
+
+            if (!scannerStream) {
+                const detalhe = lastError ? `${lastError.name}: ${lastError.message}` : 'Falha desconhecida';
+                showScannerFallback(`Câmera bloqueada ou indisponível (${detalhe}). Se estiver no Apps Script, abra o HTML hospedado fora do iframe.`);
+                return;
+            }
+
+            video.srcObject = scannerStream;
+            await video.play();
+
+            const track = scannerStream.getVideoTracks()[0];
+            const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+            if (caps.focusMode && caps.focusMode.includes('continuous')) {
+                track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+            }
+
+            const torchBtn = document.getElementById('btn-toggle-torch');
+            torchBtn.classList.toggle('hidden', !caps.torch);
+
+            startAimScanLoop(video);
+        }
+
+        async function switchScannerCamera() {
+            if (availableVideoDevices.length > 1) {
+                activeDeviceIndex = (activeDeviceIndex + 1) % availableVideoDevices.length;
+                currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+            } else {
+                currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+            }
+            try {
+                await startCameraStream();
+            } catch (_) {
+                showScannerFallback('Falha ao trocar de câmera.');
+            }
+        }
+
+        async function toggleScannerTorch() {
+            if (!scannerStream) return;
+            const track = scannerStream.getVideoTracks()[0];
+            try {
+                torchEnabled = !torchEnabled;
+                await track.applyConstraints({ advanced: [{ torch: torchEnabled }] });
+            } catch (_) {
+                toast('Lanterna não suportada neste aparelho.', 'warn');
+            }
+        }
+
+        function startAimScanLoop(video) {
+            let lastScanTime = 0;
+
+            const step = async (now) => {
+                if (scannerLocked || !scannerStream) return;
+
+                if (now - lastScanTime >= 110 && video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) {
+                    lastScanTime = now;
+                    const vw = video.videoWidth;
+                    const vh = video.videoHeight;
+
+                    if (vw > 0 && vh > 0) {
+                        const cropW = Math.floor(vw * 0.86);
+                        const cropH = Math.floor(vh * 0.24);
+                        const cropX = Math.floor((vw - cropW) / 2);
+                        const cropY = Math.floor((vh - cropH) / 2);
+
+                        cropCanvas.width = cropW;
+                        cropCanvas.height = cropH;
+                        cropCtx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+
+                        const rawCode = await decodeCroppedFrame(cropCanvas);
+                        const digits = (rawCode || '').replace(/\D/g, '');
+
+                        if (digits.length >= 14) {
+                            scannerLocked = true;
+                            handleScannedCode(digits.slice(0, 15));
+                            return;
+                        }
+                    }
+                }
+
+                scannerRafId = requestAnimationFrame(step);
+            };
+
+            scannerRafId = requestAnimationFrame(step);
+        }
+
+        async function decodeCroppedFrame(canvas) {
+            if (barcodeDetector) {
+                try {
+                    const items = await barcodeDetector.detect(canvas);
+                    if (items && items.length > 0 && items[0].rawValue) {
+                        return items[0].rawValue;
+                    }
+                } catch (_) {}
+            }
+
+            try {
+                const res = await zxingReader.decodeFromCanvas(canvas);
+                if (res && typeof res.getText === 'function') {
+                    return res.getText();
+                }
+            } catch (_) {}
+
+            return '';
+        }
+
+        function handleScannedCode(imei) {
+            closeBarcodeScanner();
+            playBeep(true);
+
+            if (currentScannerTarget === 'cadastro') {
+                const field = document.getElementById('form-imei');
+                if (field) {
+                    field.value = imei;
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                toast(`IMEI lido: ${imei}`, 'success');
+            } else {
+                toast(`IMEI lido: ${imei}`, 'success');
+                validateImei(imei);
+            }
+        }
+
+        function stopScannerStream() {
+            if (scannerRafId) {
+                cancelAnimationFrame(scannerRafId);
+                scannerRafId = null;
+            }
+            if (scannerStream) {
+                scannerStream.getTracks().forEach((track) => track.stop());
+                scannerStream = null;
+            }
+            const video = document.getElementById('boleto-video');
+            if (video) video.srcObject = null;
+        }
+
+        function closeBarcodeScanner() {
+            scannerLocked = true;
+            stopScannerStream();
+            const modal = document.getElementById('scanner-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function showScannerFallback(message) {
+            stopScannerStream();
+            document.getElementById('scanner-live-error-msg').textContent = message;
+            document.getElementById('scanner-camera-fallback').classList.remove('hidden');
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            updateClock();
+            setInterval(updateClock, 1000);
+            loadLocalCache();
+            renderUsers();
+            renderLogs();
+            syncFromGoogleSheets(false);
+        });
+    </script>
+</body>
+</html>
